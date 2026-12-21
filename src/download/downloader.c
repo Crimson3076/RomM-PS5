@@ -145,6 +145,14 @@ static bool download_sink(const uint8_t *chunk, size_t chunk_len,
                            void *user_data) {
     SinkContext *sc = (SinkContext *)user_data;
 
+    /* Error responses (401/404/416/5xx...) carry an error body, not file
+     * data. Discard it so it never touches (or truncates) the partial file;
+     * the caller fails the download from the HTTP result. */
+    int status = sc->response_info->status_code;
+    if (status < 200 || status >= 300) {
+        return true;
+    }
+
     if (sc->first_chunk) {
         sc->first_chunk = false;
         if (sc->sent_range_request && sc->response_info->status_code != 206) {
