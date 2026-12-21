@@ -180,6 +180,61 @@ void test_downloader(TestCounters *tc) {
         TEST_CHECK(tc, strcmp(content, fresh_body) == 0);
     }
 
+    /* --- Non-2xx responses (416 on resume, 404 fresh) must never write the
+     * error body into the .part file or truncate an existing partial --- */
+    {
+        static const char err_body[] = "{\"detail\":\"Range Not Satisfiable\"}";
+        for (int variant = 0; variant < 2; variant++) {
+            const char *name = variant == 0 ? "Err416 Game.ffpkg"
+                                            : "Err404 Game.ffpkg";
+            char temp_path[160];
+            snprintf(temp_path, sizeof(temp_path), "%s/%s.part", dest_root,
+                     name);
+            if (variant == 0) {
+                FILE *f = fopen(temp_path, "wb");
+                fwrite("0123456789ABC", 1, 13, f);
+                fclose(f);
+            }
+
+            MockHttpClient mock;
+            HttpClient http;
+            mock_http_client_init(&mock, &http);
+            mock.status_code = variant == 0 ? 416 : 404;
+            mock.body = (const uint8_t *)err_body;
+            mock.body_len = strlen(err_body);
+
+            DownloaderConfig config = {
+                .http = &http,
+                .server_url = "http://romm.example.com",
+                .auth_header = "Bearer rmm_test",
+                .dest_root = dest_root,
+            };
+            RommGame game;
+            memset(&game, 0, sizeof(game));
+            game.id = 20 + variant;
+            snprintf(game.title, sizeof(game.title), "Err Game");
+            snprintf(game.fs_name, sizeof(game.fs_name), "%s", name);
+            game.format = ROMM_FORMAT_FFPKG;
+            game.fs_size_bytes = 13;
+
+            DownloadProgress progress;
+            download_progress_init(&progress);
+
+            bool ok =
+                downloader_run(&config, &game, &progress, NULL, NULL, NULL);
+            TEST_CHECK(tc, ok == false);
+            TEST_CHECK(tc, progress.state == DL_STATE_FAILED);
+
+            char content[64] = "";
+            read_whole_file(temp_path, content, sizeof(content));
+            if (variant == 0) {
+                TEST_CHECK(tc, strcmp(content, "0123456789ABC") == 0);
+            } else {
+                TEST_CHECK(tc, content[0] == '\0');
+            }
+        }
+    }
+
     /* --- Refuses to start when the reported size can't possibly fit --- */
     {
         MockHttpClient mock;
